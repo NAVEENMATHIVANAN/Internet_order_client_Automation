@@ -1,0 +1,55 @@
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Encryption keys
+backend/keys/
+*.pem
+*.key
+*.pfx
+
+# Playwright
+playwright/.cache/
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+*.har
+
+# Generated portal data
+backend/portal_data/
+backend/screenshots/
+backend/tellcom_initial_page.png
+backend/tellcom_inspection.json
+backend/providerxx_inspection.json
+
+# Generated regression reports
+backend/tests/regression/reports/
+
+# JavaScript and extension
+node_modules/
+dist/
+build/
+*.crx
+*.zip
+
+# Operating system
+.DS_Store
+Thumbs.db
