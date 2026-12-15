@@ -12,6 +12,12 @@ const decisions = document.querySelector('#decisions');
 const preview = document.querySelector('#preview');
 const previewImage = document.querySelector('#preview-image');
 const controls = [...document.querySelectorAll('[data-action]')];
+const previewStage = document.querySelector('#preview-stage');
+const previewCanvas = document.querySelector('#preview-canvas');
+const previewPanel = document.querySelector('.preview-panel');
+const fullscreenButton = document.querySelector('#fullscreen-preview');
+const copyLogsButton = document.querySelector('#copy-logs');
+const copyOrderButton = document.querySelector('#copy-order-id');
 let socket;
 let reconnectTimer;
 let lastLog = '';
@@ -27,12 +33,37 @@ const previewRefreshMs = Number(window.PREVIEW_REFRESH_MS || 750);
 order.textContent = validId ? `Order: ${id}` : 'No order selected';
 if (!validId) { status.textContent = 'No active execution'; preview.textContent = 'Open the dashboard from Send Order to view an execution.'; }
 
-function addLog(text) {
-  if (!text || text === lastLog) return;
-  lastLog = text;
-  logs.textContent += `[${new Date().toLocaleTimeString()}] ${text}\n`;
+function addLog(text, severity = 'INFO') {
+  const key = `${severity}:${text || ''}`;
+  if (!text || key === lastLog) return;
+  lastLog = key;
+  logs.textContent += `[${new Date().toLocaleTimeString()}] [${severity}] ${text}\n`;
   logs.scrollTop = logs.scrollHeight;
 }
+
+function setZoom(value) {
+  if (value === 'fit') {
+    previewCanvas.style.width = '100%';
+    previewStage.style.alignItems = 'center';
+    return;
+  }
+  const scale = Number(value);
+  previewCanvas.style.width = `${scale * 100}%`;
+  previewStage.style.alignItems = 'flex-start';
+}
+document.querySelectorAll('[data-zoom]').forEach((button) => { button.onclick = () => setZoom(button.dataset.zoom); });
+fullscreenButton.onclick = async () => {
+  try {
+    if (document.fullscreenElement === previewPanel) { await document.exitFullscreen(); fullscreenButton.textContent = 'Expand'; }
+    else { await previewPanel.requestFullscreen(); fullscreenButton.textContent = 'Exit full screen'; }
+  } catch { addLog('Full-screen preview is not available in this browser.', 'WARN'); }
+};
+document.addEventListener('fullscreenchange', () => { if (document.fullscreenElement !== previewPanel) fullscreenButton.textContent = 'Expand'; });
+async function copyText(text, button, label) {
+  try { await navigator.clipboard.writeText(text); button.textContent = 'Copied'; setTimeout(() => { button.textContent = label; }, 1200); }
+  catch { button.textContent = 'Copy unavailable'; }
+}
+copyLogsButton.onclick = () => copyText(logs.textContent, copyLogsButton, 'Copy sanitized logs');
 function addActivity(text) {
   if (!text || text === lastActivity) return;
   lastActivity = text;
@@ -95,7 +126,8 @@ async function refresh() {
     status.textContent = data.automation_status === 'AUTHENTICATION_REQUIRED' ? 'Authentication required' : `${data.status} / ${data.automation_status}`;
     stage.textContent = `Stage: ${data.stage || '—'}`;
     if (data.portal_order_id) portal.textContent = `Confirmed portal order: ${data.portal_order_id}`;
-    addLog(data.message); if (data.error) addLog(data.error);
+    if (data.portal_order_id) { copyOrderButton.hidden = false; copyOrderButton.onclick = () => copyText(data.portal_order_id, copyOrderButton, 'Copy portal order ID'); }
+    addLog(data.message, data.severity || 'INFO'); if (data.error) addLog(data.error, 'ERROR');
     if (data.stage || data.automation_status) addActivity(`${data.stage || 'Execution'} · ${data.automation_status}`);
     renderDecision(data); updateControls(data.automation_status);
     await loadPreview(data.screenshot, data.preview_protected);
@@ -105,7 +137,7 @@ async function refresh() {
 function connect() {
   if (!validId) return;
   socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/orders/${encodeURIComponent(id)}/ws`);
-  socket.onmessage = (event) => { const data = JSON.parse(event.data); if (data.event !== 'browser_preview') addLog(data.message || data.event); if (data.event !== 'browser_preview' && (data.stage || data.automation_status)) addActivity(`${data.stage || 'Execution'} · ${data.automation_status || data.event}`); if (data.portal_order_id) portal.textContent = `Confirmed portal order: ${data.portal_order_id}`; refresh(); };
+  socket.onmessage = (event) => { const data = JSON.parse(event.data); if (data.event !== 'browser_preview') addLog(data.message || data.event, data.severity || 'INFO'); if (data.event !== 'browser_preview' && (data.stage || data.automation_status)) addActivity(`${data.stage || 'Execution'} · ${data.automation_status || data.event}`); if (data.portal_order_id) portal.textContent = `Confirmed portal order: ${data.portal_order_id}`; refresh(); };
   socket.onclose = () => { clearTimeout(reconnectTimer); reconnectTimer = setTimeout(connect, 1500); };
 }
 controls.forEach((button) => { button.onclick = async () => { if (!validId) return; button.disabled = true; const response = await api(`/${button.dataset.action}`, { method: 'POST' }); const data = await response.json(); addLog(data.message || data.detail || 'Control request completed.'); await refresh(); }; });

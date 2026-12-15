@@ -34,6 +34,22 @@ document.querySelector('#mailing-same').addEventListener('change', updateVisibil
 document.querySelector('#shipping-same').addEventListener('change', updateVisibility);
 updateVisibility();
 
+function updateSummary() {
+  const values = Object.fromEntries(new FormData(form));
+  document.querySelector('[data-summary="provider"]').textContent = value(values, 'provider') || 'Not selected';
+  document.querySelector('[data-summary="plan"]').textContent = value(values, 'internet_speed_mbps') ? `${value(values, 'internet_speed_mbps')} Mbps` : 'Not selected';
+  document.querySelector('[data-summary="term"]').textContent = value(values, 'pricing_term') || 'Not selected';
+  document.querySelector('[data-summary="enrollment"]').textContent = value(values, 'ez_enroll') === 'true' ? 'EZ enrollment' : 'Non-EZ credit check';
+  document.querySelector('[data-summary="installation"]').textContent = value(values, 'installation_type') === 'PRO_INSTALL' ? 'Professional installation' : 'Standard shipping';
+}
+form.addEventListener('input', updateSummary);
+form.addEventListener('change', updateSummary);
+form.addEventListener('invalid', (event) => {
+  const label = event.target.closest('label');
+  if (label) label.classList.add('has-error');
+}, true);
+updateSummary();
+
 function pemBytes(pem) {
   const raw = atob(pem.replace(/-----[^-]+-----/g, '').replace(/\s/g, ''));
   return Uint8Array.from(raw, (character) => character.charCodeAt(0)).buffer;

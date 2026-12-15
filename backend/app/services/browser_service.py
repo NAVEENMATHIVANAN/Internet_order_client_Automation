@@ -6199,9 +6199,11 @@ class BrowserService:
         with sync_playwright() as p:
             self.playwright = p
 
+            viewport_width = int(os.getenv("AUTOMATION_VIEWPORT_WIDTH", "1920"))
+            viewport_height = int(os.getenv("AUTOMATION_VIEWPORT_HEIGHT", "1080"))
             launch_options = {
                 "headless": os.getenv("AUTOMATION_HEADLESS", "true").strip().lower() not in {"0", "false", "no"},
-                "args": ["--window-size=1580,600", "--window-position=0,0"],
+                "args": [f"--window-size={viewport_width},{viewport_height}", "--window-position=0,0"],
             }
             channel = os.getenv("AUTOMATION_BROWSER_CHANNEL", "").strip()
             if channel:
@@ -6210,8 +6212,8 @@ class BrowserService:
 
             self.context = self.browser.new_context(
                 viewport={
-                    "width": 1580,
-                    "height": 800
+                    "width": viewport_width,
+                    "height": viewport_height
                 }
             )
 
