@@ -53,3 +53,4 @@ build/
 # Operating system
 .DS_Store
 Thumbs.db
+backend/keys/private_key.pem

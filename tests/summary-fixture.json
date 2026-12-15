@@ -1,0 +1,10 @@
+[
+  {
+    "path": "/allconnect/order-summary/",
+    "body": "Order Summary\nShopping Cart\nPoints: 0.0\n\u00a0\n300 Mbps (1-YEAR PRICING)\n$40,00\nMonthly Total\t\n$40,00\n\nInstallation Total\t\n$0,00\nCopyright"
+  },
+  {
+    "path": "/allconnect-frame/order-summary/",
+    "body": "Item\nStatus\nProviderXX\nPROVIDERXX - 300 MBPS (1-YEAR PRICING)\nAccount Holder : Test Customer\nDescription\tSelection\tPrice\nBase Monthly Price\t\t$40,00\nInternet: AddOn\tHSD_TIER\tMonthly: $0,00\nInstall: $0,00\nInternet: AddOn\tUNLIMITED_DATA\tMonthly: $0,00\nInstall: $0,00\nInternet: Device\tXI/XV Leased Gateway\tMonthly: $0,00\nInstall: $0,00\nInternet: Install\tSELF_INSTALL\tMonthly: $0,00\nInstall: $0,00\nMonthly Total\t\t$ 40,00\nInstallation Total\t\t$0,00\nOne Time Fee\t\t$ 0.00\nPromotion\nNot Applicable\nMonthly Total After Promotion Ends: Not Applicable\n\u2714 CHECKOUT_COMPLETED"
+  }
+]

@@ -76,6 +76,7 @@ def _worker(
             raise RuntimeError("Order not found by automation worker.")
         
         def event_callback(event_data):
+            session.wait_if_paused()
             if not isinstance(event_data, dict):
                 return
 
@@ -905,6 +906,49 @@ def get_order_status(
     )
 
     return response
+
+
+def _control_automation(order_id: str, action: str, db: Session):
+    order = db.query(Order).filter(Order.order_id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+    session = address_session_manager.get(order_id)
+    if not session or order.automation_status not in {
+        "IN_PROGRESS", "RUNNING", "DECISION_REQUIRED", "ADDRESS_SELECTION_REQUIRED",
+        "PROVIDER_SELECTION_REQUIRED", "PROVIDER_ACKNOWLEDGEMENT_REQUIRED", "PAUSED",
+    }:
+        raise HTTPException(status_code=409, detail="No active automation session.")
+    try:
+        getattr(session, action)()
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    if action == "pause":
+        order.automation_status = "PAUSED"
+    elif action == "resume":
+        order.automation_status = "IN_PROGRESS"
+    else:
+        order.status = "CANCELLED"
+        order.automation_status = "CANCELLED"
+    db.commit()
+    event_name = {"pause": "automation_paused", "resume": "automation_resumed", "stop": "automation_stopped"}[action]
+    _publish_order_event(order_id, event_name, automation_status=order.automation_status,
+                         message=f"Automation {action} requested.")
+    return _response(order, result={"status": order.automation_status, "portal_order_id": None})
+
+
+@router.post("/{order_id}/pause", response_model=OrderResponseSchema)
+def pause_order_automation(order_id: str, db: Session = Depends(get_db)):
+    return _control_automation(order_id, "pause", db)
+
+
+@router.post("/{order_id}/resume", response_model=OrderResponseSchema)
+def resume_order_automation(order_id: str, db: Session = Depends(get_db)):
+    return _control_automation(order_id, "resume", db)
+
+
+@router.post("/{order_id}/stop", response_model=OrderResponseSchema)
+def stop_order_automation(order_id: str, db: Session = Depends(get_db)):
+    return _control_automation(order_id, "stop", db)
 
 
 @router.websocket("/{order_id}/ws")

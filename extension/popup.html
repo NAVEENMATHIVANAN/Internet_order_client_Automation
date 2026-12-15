@@ -1,0 +1,135 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Internet Order Automation</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <main class="container">
+        <header>
+            <h1>Internet Order Automation</h1>
+            <p>Client-side automation</p>
+        </header>
+
+        <section class="connection">
+            <span>Backend status</span>
+            <span id="backend-status">Not connected</span>
+        </section>
+
+        <label for="order-id">Order ID</label>
+        <input
+            id="order-id"
+            type="text"
+            placeholder="Enter order ID"
+            autocomplete="off"
+        >
+
+        <button id="connect-btn">
+            Check Backend Connection
+        </button>
+
+        <label for="api-token">API Authentication Token</label>
+
+<input
+    id="api-token"
+    type="password"
+    placeholder="Enter API token"
+    autocomplete="off"
+    spellcheck="false"
+>
+
+<button id="fetch-order-btn" disabled>
+    Retrieve Order
+</button>
+
+<section class="connection" id="order-details" hidden>
+    <div>
+        <strong>Order Information</strong>
+        <p id="retrieved-order-id"></p>
+        <p id="retrieved-order-status"></p>
+        <p id="retrieved-automation-status"></p>
+    </div>
+</section>
+
+<section class="connection">
+    <div>
+        <strong>Portal Status</strong>
+
+        <p id="portal-status">
+            Not connected
+        </p>
+    </div>
+</section>
+
+<button id="connect-portal-btn">
+    Connect Active Portal
+</button>
+
+<section class="connection">
+    <div>
+        <strong>Execution Session</strong>
+
+        <p id="session-status">IDLE</p>
+
+        <p id="session-order"></p>
+
+        <p id="session-step"></p>
+    </div>
+</section>
+
+<button id="prepare-session-btn">
+    Prepare Automation
+</button>
+
+        <label><input type="checkbox" id="synthetic-mode"> Authorize complete synthetic workflow, including credit check, payment if requested, submission and placement (0915 simulator only)</label>
+        <form id="secure-form" autocomplete="off" hidden>
+            <fieldset id="identity-fields" hidden>
+                <legend>Synthetic identity</legend>
+                <p>Test fixture: SSN 000-12-3456 and date of birth 01/01/1980. Do not enter real identity data.</p>
+                <label>SSN <input name="ssn" type="password" inputmode="numeric" maxlength="11" autocomplete="off"></label>
+                <label>Date of birth (MM/DD/YYYY, MMDDYYYY, or YYYY-MM-DD) <input name="dob" type="password" maxlength="10" autocomplete="off"></label>
+            </fieldset>
+            <label id="optional-card-label" hidden><input name="optional_card" type="checkbox"> Prepare a test card if payment is requested</label>
+            <fieldset id="card-fields" hidden>
+                <legend>Visa test card</legend>
+                <label>Cardholder <input name="cardholder_name" maxlength="100" autocomplete="off"></label>
+                <label>Card number <input name="card_number" type="password" inputmode="numeric" maxlength="23" autocomplete="off"></label>
+                <label>Expiry month <input name="expiry_month" inputmode="numeric" maxlength="2" autocomplete="off"></label>
+                <label>Expiry year <input name="expiry_year" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+                <label>CVV <input name="cvv" type="password" inputmode="numeric" maxlength="3" autocomplete="off"></label>
+                <label><input name="billing_same" type="checkbox"> Confirm billing address matches the service address</label>
+                <p id="billing-note" hidden>Separate billing addresses require manual review.</p>
+            </fieldset>
+        </form>
+        <section id="operator-decision" aria-labelledby="decision-title" hidden>
+            <h2 id="decision-title" tabindex="-1"></h2>
+            <div id="decision-options"></div>
+            <p id="decision-feedback" aria-live="polite"></p>
+        </section>
+        <button id="start-btn" disabled>
+            Start Automation
+        </button>
+
+        <button id="stop-btn" disabled>
+            Stop Automation
+        </button>
+        <button id="reset-session-btn" disabled>
+            Reset Session
+        </button>
+
+        <section class="activity">
+            <h2>Activity</h2>
+            <div id="activity-log" aria-live="polite">
+                Waiting for connection...
+            </div>
+        </section>
+
+        <footer>Version 0.6.0</footer>
+    </main>
+
+    <script src="popup.js" type="module"></script>
+</body>
+</html>

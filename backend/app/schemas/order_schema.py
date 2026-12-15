@@ -244,6 +244,7 @@ class OrderCreateSchema(StrictBaseModel):
 
 class AutomationRunSchema(StrictBaseModel):
     """Encrypted sensitive data supplied only when automation is started."""
+    synthetic_authorized: bool = True
     encrypted_identity: EncryptedIdentitySchema | None = None
     encrypted_payment: EncryptedPaymentSchema | None = None
     encrypted_cvv: str | None = Field(default=None, min_length=1, max_length=2000)

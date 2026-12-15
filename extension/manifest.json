@@ -1,0 +1,43 @@
+
+{
+    "manifest_version": 3,
+    "name": "Internet Order Automation",
+    "version": "0.6.0",
+    "description": "Client-side internet order automation",
+    "permissions": [
+        "activeTab",
+        "scripting",
+        "storage"
+    ],
+    "host_permissions": [
+        "http://127.0.0.1:8000/*",
+        "https://lemon-forest-0915c3c1e.6.azurestaticapps.net/*"
+    ],
+    "action": {
+        "default_title": "Internet Order Automation",
+        "default_popup": "popup.html"
+    },
+    "background": {
+        "service_worker": "background.js",
+        "type": "module"
+    },
+    "web_accessible_resources": [
+        {
+            "resources": ["automation/engine/*.js"],
+            "matches": ["https://lemon-forest-0915c3c1e.6.azurestaticapps.net/*"]
+        }
+    ],
+    "content_scripts": [
+        {
+            "matches": [
+                "https://lemon-forest-0915c3c1e.6.azurestaticapps.net/allconnect",
+                "https://lemon-forest-0915c3c1e.6.azurestaticapps.net/allconnect/*"
+            ],
+            "js": [
+                "content.js"
+            ],
+            "run_at": "document_idle",
+            "all_frames": false
+        }
+    ]
+}

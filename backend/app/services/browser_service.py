@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 
 load_dotenv()
-PORTAL_URL = os.getenv('PORTAL_URL', 'https://test-site-working-09878.newapps.net/tellcom')
+PORTAL_URL = os.getenv('PORTAL_URL', 'https://lemon-forest-0915c3c1e.6.azurestaticapps.net/allconnect')
 DATA_DIR = Path('portal_data')
 DATA_DIR.mkdir(exist_ok=True)
 
@@ -6122,13 +6122,14 @@ class BrowserService:
         with sync_playwright() as p:
             self.playwright = p
 
-            self.browser = p.chromium.launch(
-                headless=False,
-                args=[
-                    "--window-size=1580,600",
-                    "--window-position=0,0"
-                ]
-            )
+            launch_options = {
+                "headless": os.getenv("AUTOMATION_HEADLESS", "true").strip().lower() not in {"0", "false", "no"},
+                "args": ["--window-size=1580,600", "--window-position=0,0"],
+            }
+            channel = os.getenv("AUTOMATION_BROWSER_CHANNEL", "").strip()
+            if channel:
+                launch_options["channel"] = channel
+            self.browser = p.chromium.launch(**launch_options)
 
             self.context = self.browser.new_context(
                 viewport={
@@ -6352,11 +6353,7 @@ class BrowserService:
                 }
 
             finally:
-                if (
-                    self.context
-                    and self.steps
-                    and getattr(self, '_run_succeeded', False)
-                ):
+                if self.context:
                     self.context.close()
                     if self.browser:
                         self.browser.close()

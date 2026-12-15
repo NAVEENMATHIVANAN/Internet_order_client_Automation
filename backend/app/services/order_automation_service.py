@@ -4,6 +4,7 @@ from datetime import date, datetime
 
 from app.services.rsa_encryption_service import decrypt_with_private_key
 from app.services.browser_service import BrowserService
+from app.services.address_session_manager import AutomationCancelled
 
 
 def validate_identity(ssn: str, dob: str) -> None:
@@ -73,6 +74,8 @@ def execute_order_automation(
     ssn = dob = cvv = None
 
     try:
+        if not run_request.synthetic_authorized:
+            raise ValueError("Synthetic workflow authorization is required.")
         ez_enroll = bool(
             (order.qualification or {}).get("ez_enroll", False)
         )
@@ -223,6 +226,13 @@ def execute_order_automation(
         db.commit()
 
         return result
+
+    except AutomationCancelled as exc:
+        db.rollback()
+        order.status = "CANCELLED"
+        order.automation_status = "CANCELLED"
+        db.commit()
+        return {"status": "CANCELLED", "message": str(exc), "portal_order_id": None}
 
     except Exception as exc:
         db.rollback()

@@ -2,6 +2,8 @@
 import threading
 from typing import Any
 
+class AutomationCancelled(RuntimeError):
+    """Raised at a safe browser checkpoint after an operator stop."""
 
 class AddressSelectionSession:
     def __init__(self):
@@ -24,6 +26,38 @@ class AddressSelectionSession:
         self.published = False
         self.completed = False
         self.result: dict[str, Any] | None = None
+        self.paused = False
+        self.stopped = False
+
+    def pause(self):
+        with self.condition:
+            if self.completed or self.stopped:
+                raise ValueError("Automation session is no longer active.")
+            self.paused = True
+            self.condition.notify_all()
+
+    def resume(self):
+        with self.condition:
+            if self.completed or self.stopped:
+                raise ValueError("Automation session is no longer active.")
+            self.paused = False
+            self.condition.notify_all()
+
+    def stop(self):
+        with self.condition:
+            if self.completed:
+                raise ValueError("Automation session is already complete.")
+            self.stopped = True
+            self.paused = False
+            self.condition.notify_all()
+
+    def wait_if_paused(self):
+        with self.condition:
+            if self.stopped:
+                raise AutomationCancelled("Automation stopped by operator.")
+            self.condition.wait_for(lambda: not self.paused or self.stopped)
+            if self.stopped:
+                raise AutomationCancelled("Automation stopped by operator.")
 
     def publish_decision_and_wait(self, decision, timeout=600):
         """

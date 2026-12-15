@@ -1,0 +1,15 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {reconcileReview, reviewApproval, reconcileOrderSummary} from '../extension/automation/engine/reconciliation.js';
+const docs=JSON.parse(readFileSync(new URL('./summary-fixture.json',import.meta.url)));
+const expected={provider:'ProviderXX',selectedProvider:'ProviderXX',speed:300,term:'1_YEAR',plan:{speed:300,term:'1_YEAR',monthly:4000},installation:{method:'STANDARD_SHIPPING'}};
+const review='ORDER REVIEW\nProvider: ProviderXX\n300 Mbps (1-YEAR PRICING) $40.00/mo\nMonthly Total: $40.00\nInstallation Total: $0.00\nInstallation: STANDARD_SHIPPING';
+const snapshot=reconcileReview(review,expected);
+assert.deepEqual(snapshot.issues,[]);
+const approval=reviewApproval(snapshot);
+test('captured split summary',()=>assert.equal(reconcileOrderSummary(docs,expected,approval),true));
+for(const [name,index,from,to] of [['changed cart',0,'$40,00','$41,00'],['changed provider',1,'ProviderXX','ProviderYY'],['extra charge',1,'Monthly: $0,00','Monthly: $5,00'],['missing completion',1,'CHECKOUT_COMPLETED','PENDING'],['different installation',1,'SELF_INSTALL','PRO_INSTALL'],['changed fee',1,'$ 0.00','$ 5.00']]) test(name,()=>{const d=structuredClone(docs);d[index].body=d[index].body.replace(from,to);assert.equal(reconcileOrderSummary(d,expected,approval),false)});
+test('missing frame',()=>assert.equal(reconcileOrderSummary(docs.slice(0,1),expected,approval),false));
+test('missing approval',()=>assert.equal(reconcileOrderSummary(docs,expected,null),false));
+test('duplicate frame',()=>assert.equal(reconcileOrderSummary([...docs,docs[1]],expected,approval),false));
