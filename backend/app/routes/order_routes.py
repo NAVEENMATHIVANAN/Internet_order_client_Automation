@@ -1,5 +1,6 @@
 
 import asyncio
+import logging
 from threading import Thread
 
 from fastapi import (
@@ -10,6 +11,9 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from fastapi.responses import FileResponse
+from fastapi.responses import JSONResponse
+from pathlib import Path
 from sqlalchemy.orm import Session
 
 from app.database import get_db, SessionLocal
@@ -32,6 +36,7 @@ from app.schemas.order_schema import ProviderAcknowledgementSchema
 
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
+logger = logging.getLogger(__name__)
 
 def _publish_order_event(order_id: str, event: str, **data) -> None:
     """
@@ -39,6 +44,16 @@ def _publish_order_event(order_id: str, event: str, **data) -> None:
     if a WebSocket connection is unavailable.
     """
     try:
+        if event != "browser_preview":
+            logger.info(
+                "event=%s message=%s",
+                event,
+                _safe_log_text(data.get("message") or ""),
+                extra={
+                    "order_id": order_id,
+                    "stage": data.get("stage") or data.get("automation_status") or "-",
+                },
+            )
         order_websocket_manager.publish(
             order_id,
             {
@@ -50,6 +65,13 @@ def _publish_order_event(order_id: str, event: str, **data) -> None:
     except Exception:
         # WebSocket notification failures must never stop an order.
         pass
+
+
+def _safe_log_text(value) -> str:
+    text = " ".join(str(value or "").split())
+    for token in ("password", "ssn", "dob", "cvv", "card", "token", "secret"):
+        text = text.replace(token, "[REDACTED]")
+    return text[:500]
 
 def _worker(
     order_id: str,
@@ -74,6 +96,20 @@ def _worker(
 
         if not order:
             raise RuntimeError("Order not found by automation worker.")
+
+        def state_callback(state):
+            if state == "STOPPING":
+                order.status = "CANCELLED"
+            order.automation_status = state
+            db.commit()
+            _publish_order_event(
+                order_id,
+                f"automation_{state.lower()}",
+                automation_status=state,
+                message=f"Automation state: {state}.",
+            )
+
+        session.set_state_callback(state_callback)
         
         def event_callback(event_data):
             session.wait_if_paused()
@@ -84,6 +120,10 @@ def _worker(
 
             if not event_name:
                 return
+
+            if event_name == "browser_preview":
+                session.preview_available = bool(event_data.get("available"))
+                session.preview_protected = bool(event_data.get("protected"))
 
             event_payload = {
                 key: value
@@ -320,6 +360,7 @@ def _worker(
             ),
             decision_callback=decision_callback,
             event_callback=event_callback,
+            pause_callback=session.wait_if_paused,
         )
 
         # Preserve the complete structured result.
@@ -437,7 +478,7 @@ def _response(
         message = (
             result.get("message")
             or result.get("confirmation_message")
-            or "Automation processing."
+            or f"Automation status: {order.automation_status}."
         )
 
     return {
@@ -452,7 +493,10 @@ def _response(
         "steps": result.get("steps", []),
         "error": result.get("error"),
         "error_type": result.get("error_type"),
-        "screenshot": result.get("screenshot"),
+        "screenshot": (
+            f"/api/orders/{order.order_id}/preview"
+            if result.get("screenshot") else None
+        ),
 
         # Address/provider decisions
         "address_suggestions": suggestions,
@@ -588,41 +632,17 @@ def run_order_automation(
         )
         worker.start()
 
-        initial = session.wait_for_initial_result(timeout=150)
-
-        db.refresh(order)
-
-        if initial["published"]:
-            if initial["pending_type"] == "ADDRESS":
-                return _response(
-                    order,
-                    suggestions=initial["suggestions"],
-                )
-
-            if initial["pending_type"] == "PROVIDER":
-                return _response(
-                    order,
-                    providers=initial["providers"],
-                )
-            elif initial["pending_type"] == "DECISION":
-                return _response(
-                    order,
-                    decision=initial["decision"],
-                )
-
-        if initial["completed"]:
-            return _response(
-                order,
-                result=initial["result"],
-            )
-
-        return {
-            "order_id": order.order_id,
-            "status": order.status,
-            "message": "Automation is still running. Check the order status endpoint.",
-            "automation_status": order.automation_status,
-            "address_suggestions": None,
-        }
+        # Return the bound order/session immediately. Authentication and all
+        # portal work continue in the worker and are recovered through status
+        # and the order WebSocket; a password prompt must never hold this HTTP
+        # request open.
+        return _response(
+            order,
+            result={
+                "status": "IN_PROGRESS",
+                "message": "Automation started. Follow execution status on the dashboard.",
+            },
+        )
 
     except Exception:
         db.rollback()
@@ -905,7 +925,42 @@ def get_order_status(
         if order.created_at else None
     )
 
+    if session and session.preview_available and not session.preview_protected:
+        response["screenshot"] = f"/api/orders/{order_id}/preview"
+    if session:
+        response["preview_available"] = bool(session.preview_available)
+        response["preview_protected"] = bool(session.preview_protected)
+        response["execution_started_at"] = session.execution_started_at.isoformat()
+        response["execution_finished_at"] = (
+            session.execution_finished_at.isoformat()
+            if session.execution_finished_at else None
+        )
+
     return response
+
+
+@router.get("/{order_id}/preview")
+def get_safe_preview(order_id: str):
+    session = address_session_manager.get(order_id)
+    data_root = Path("portal_data").resolve()
+    if session and session.preview_available and not session.preview_protected:
+        candidate = Path("portal_data") / f"preview_{order_id}.png"
+    else:
+        if session and session.preview_protected:
+            return JSONResponse({"available": False, "protected": True})
+        result = session.result if session and session.completed else None
+        screenshot = result.get("screenshot") if isinstance(result, dict) else None
+        if not screenshot:
+            return JSONResponse({"available": False, "protected": False})
+        candidate = Path(screenshot)
+    candidate = candidate.resolve()
+    if data_root not in candidate.parents or candidate.suffix.lower() != ".png":
+        return JSONResponse({"available": False, "protected": False})
+    if not candidate.is_file():
+        if session:
+            session.preview_available = False
+        return JSONResponse({"available": False, "protected": False})
+    return FileResponse(candidate, media_type="image/png")
 
 
 def _control_automation(order_id: str, action: str, db: Session):
@@ -915,7 +970,7 @@ def _control_automation(order_id: str, action: str, db: Session):
     session = address_session_manager.get(order_id)
     if not session or order.automation_status not in {
         "IN_PROGRESS", "RUNNING", "DECISION_REQUIRED", "ADDRESS_SELECTION_REQUIRED",
-        "PROVIDER_SELECTION_REQUIRED", "PROVIDER_ACKNOWLEDGEMENT_REQUIRED", "PAUSED",
+        "PROVIDER_SELECTION_REQUIRED", "PROVIDER_ACKNOWLEDGEMENT_REQUIRED", "PAUSING", "PAUSED", "AUTHENTICATION_REQUIRED",
     }:
         raise HTTPException(status_code=409, detail="No active automation session.")
     try:
@@ -923,7 +978,7 @@ def _control_automation(order_id: str, action: str, db: Session):
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     if action == "pause":
-        order.automation_status = "PAUSED"
+        order.automation_status = "PAUSING"
     elif action == "resume":
         order.automation_status = "IN_PROGRESS"
     else:

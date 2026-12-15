@@ -1,5 +1,6 @@
 from __future__ import annotations
 import os, re, json, random, time
+from urllib.parse import urlsplit
 from html import unescape
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 
 load_dotenv()
 PORTAL_URL = os.getenv('PORTAL_URL', 'https://lemon-forest-0915c3c1e.6.azurestaticapps.net/allconnect')
+AUTHORIZED_SIMULATOR_ORIGIN = 'https://lemon-forest-0915c3c1e.6.azurestaticapps.net'
 DATA_DIR = Path('portal_data')
 DATA_DIR.mkdir(exist_ok=True)
 
@@ -49,8 +51,47 @@ class BrowserService:
         self._sensitive_data_active = False
         self._last_portal_message = None
         self.event_callback = None
+        self.pause_callback = None
+        self.order_id = None
+        self.preview_path = None
+
+    def _pause_checkpoint(self):
+        if callable(self.pause_callback):
+            self.pause_callback()
+
+    def _update_live_preview(self):
+        if not callable(self.event_callback) or self.preview_path is None:
+            return
+        if not self.page or self._sensitive_data_active:
+            try:
+                self.preview_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._publish_automation_event(
+                self.event_callback,
+                "browser_preview",
+                available=False,
+                protected=bool(self._sensitive_data_active),
+            )
+            return
+        try:
+            self.page.screenshot(path=str(self.preview_path), full_page=False)
+            self._publish_automation_event(
+                self.event_callback,
+                "browser_preview",
+                available=True,
+                protected=False,
+            )
+        except Exception:
+            self._publish_automation_event(
+                self.event_callback,
+                "browser_preview",
+                available=False,
+                protected=False,
+            )
 
     def _step(self, name: str):
+        self._pause_checkpoint()
         self.steps.append(name)
         print(f'[AUTOMATION] {name}')
 
@@ -60,6 +101,7 @@ class BrowserService:
             stage=name,
             message=name,
         )
+        self._update_live_preview()
 
     def _read_portal_message(self, root=None) -> str | None:
         """
@@ -226,6 +268,7 @@ class BrowserService:
     
     def _human_type(self, locator, value: str, delay: int = 75):
         """Type text character by character so the action is visible."""
+        self._pause_checkpoint()
         locator.wait_for(state="visible", timeout=15000)
 
         if not locator.is_enabled():
@@ -239,6 +282,7 @@ class BrowserService:
 
     def _human_select(self, locator, value: str = None, label: str = None):
         """Select a dropdown option with a visible pause."""
+        self._pause_checkpoint()
         locator.wait_for(state="visible", timeout=15000)
         self.page.wait_for_timeout(random.randint(300, 600))
 
@@ -251,6 +295,7 @@ class BrowserService:
 
     def _human_click(self, locator):
         """Perform a visible click with a short pause."""
+        self._pause_checkpoint()
         locator.wait_for(state="visible", timeout=15000)
 
         if not locator.is_enabled():
@@ -262,6 +307,7 @@ class BrowserService:
 
     def _human_check(self, locator):
         """Check a checkbox or radio button visibly."""
+        self._pause_checkpoint()
         locator.wait_for(state="visible", timeout=15000)
 
         if not locator.is_checked():
@@ -288,6 +334,7 @@ class BrowserService:
             path=str(DATA_DIR / f"{name}.png"),
             full_page=True
         )
+      self._update_live_preview()
 
     def _wait_text(self, text: str, timeout: int = 60000):
         self.page.get_by_text(re.compile(re.escape(text), re.I)).first.wait_for(state='visible', timeout=timeout)
@@ -312,6 +359,15 @@ class BrowserService:
         ).first
 
         if password.count() and password.is_visible():
+            portal_origin = f"{urlsplit(PORTAL_URL).scheme}://{urlsplit(PORTAL_URL).netloc}"
+            if portal_origin != AUTHORIZED_SIMULATOR_ORIGIN:
+                raise self._portal_condition(
+                    status='AUTHENTICATION_FAILED',
+                    scenario='SIMULATOR_LOGIN',
+                    stage='PORTAL_ACCESS',
+                    message='Automatic simulator authentication is restricted to the authorized simulator origin.',
+                    root=self.page,
+                )
             auto_login = os.getenv(
                 'SIMULATOR_AUTO_LOGIN', ''
             ).strip().casefold() in {'1', 'true', 'yes', 'on'}
@@ -390,7 +446,16 @@ class BrowserService:
                         root=self.page,
                     )
             else:
-                print('\nPortal password required. Enter it in the opened Chromium window; automation will resume automatically.')
+                headless = os.getenv('AUTOMATION_HEADLESS', 'true').strip().lower() not in {'0', 'false', 'no'}
+                if headless:
+                    raise self._portal_condition(
+                        status='AUTHENTICATION_REQUIRED',
+                        scenario='SIMULATOR_LOGIN',
+                        stage='PORTAL_ACCESS',
+                        message='Portal authentication is required. Configure authorized simulator credentials or run headed authentication.',
+                        root=self.page,
+                    )
+                print('\nPortal authentication required in the headed browser window.')
                 password.wait_for(state='hidden', timeout=300000)
 
         self.page.wait_for_load_state('domcontentloaded', timeout=60000)
@@ -4834,6 +4899,8 @@ class BrowserService:
 
             # Enter identity directly into the provider portal.
             # Values are not printed, saved, or included in screenshots.
+            self._sensitive_data_active = True
+            self._update_live_preview()
             self._human_type(ssn_field, ssn_value)
             self._human_type(dob_field, dob_value)
 
@@ -4927,6 +4994,8 @@ class BrowserService:
             self._step(
                 'Credit Check APPROVED - Processing SUCCESS - LineItem SUCCESS'
             )
+            self._sensitive_data_active = False
+            self._update_live_preview()
 
 
         # 2. Select installation.
@@ -5868,6 +5937,7 @@ class BrowserService:
 
         # Disable screenshots once sensitive card information is used.
         self._sensitive_data_active = True
+        self._update_live_preview()
 
         if not isinstance(payment_data, dict) or not cvv:
             raise RuntimeError(
@@ -6090,6 +6160,11 @@ class BrowserService:
             timeout=60000
         )
 
+        # Payment fields are no longer present after the verified summary
+        # navigation, so safe previews may resume for the final stages.
+        self._sensitive_data_active = False
+        self._update_live_preview()
+
         self._step(
             f"Case 2 Order Summary page loaded: {self.page.url}"
         )
@@ -6118,6 +6193,8 @@ class BrowserService:
         provider_acknowledgement_callback=None,
         decision_callback=None,
         event_callback=None,
+        pause_callback=None,
+        order_id=None,
     ):
         with sync_playwright() as p:
             self.playwright = p
@@ -6139,16 +6216,17 @@ class BrowserService:
             )
 
             self.page = self.context.new_page()
-
-            self._sensitive_data_active = (
-                identity_data is not None
-                or payment_data is not None
-                or cvv is not None
+            self.order_id = order_id
+            self.preview_path = (
+                DATA_DIR / f"preview_{order_id}.png"
+                if order_id else None
             )
+            self._sensitive_data_active = False
 
             try:
                 self._run_succeeded = False
                 self.event_callback = event_callback
+                self.pause_callback = pause_callback
                 self._login_and_start()
                 self._publish_automation_event(
                     event_callback,

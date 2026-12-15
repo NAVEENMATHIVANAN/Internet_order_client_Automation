@@ -1,5 +1,6 @@
 
 import threading
+from datetime import datetime, timezone
 from typing import Any
 
 class AutomationCancelled(RuntimeError):
@@ -27,21 +28,43 @@ class AddressSelectionSession:
         self.completed = False
         self.result: dict[str, Any] | None = None
         self.paused = False
+        self.pause_requested = False
         self.stopped = False
+        self.state_callback = None
+        self.preview_available = False
+        self.preview_protected = False
+        self.execution_started_at = datetime.now(timezone.utc)
+        self.execution_finished_at = None
+
+    def set_state_callback(self, callback):
+        with self.condition:
+            self.state_callback = callback
+
+    def _state(self, value):
+        callback = self.state_callback
+        if callable(callback):
+            callback(value)
 
     def pause(self):
         with self.condition:
             if self.completed or self.stopped:
                 raise ValueError("Automation session is no longer active.")
-            self.paused = True
+            if self.paused or self.pause_requested:
+                raise ValueError("Automation is already pausing or paused.")
+            self.pause_requested = True
             self.condition.notify_all()
+        self._state("PAUSING")
 
     def resume(self):
         with self.condition:
             if self.completed or self.stopped:
                 raise ValueError("Automation session is no longer active.")
+            if not self.paused and not self.pause_requested:
+                raise ValueError("Automation is not paused.")
             self.paused = False
+            self.pause_requested = False
             self.condition.notify_all()
+        self._state("RUNNING")
 
     def stop(self):
         with self.condition:
@@ -49,12 +72,17 @@ class AddressSelectionSession:
                 raise ValueError("Automation session is already complete.")
             self.stopped = True
             self.paused = False
+            self.pause_requested = False
             self.condition.notify_all()
+        self._state("STOPPING")
 
     def wait_if_paused(self):
         with self.condition:
             if self.stopped:
                 raise AutomationCancelled("Automation stopped by operator.")
+            if self.pause_requested and not self.paused:
+                self.paused = True
+                self._state("PAUSED")
             self.condition.wait_for(lambda: not self.paused or self.stopped)
             if self.stopped:
                 raise AutomationCancelled("Automation stopped by operator.")
@@ -350,6 +378,7 @@ class AddressSelectionSession:
     def finish(self, result):
         with self.condition:
             self.result = result
+            self.execution_finished_at = datetime.now(timezone.utc)
             self.completed = True
             self.published = False
             self.pending_type = None

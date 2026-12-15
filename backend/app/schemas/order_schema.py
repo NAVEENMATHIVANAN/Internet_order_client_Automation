@@ -311,6 +311,10 @@ class OrderResponseSchema(StrictBaseModel):
     decision_type: str | None = None
     available_options: list[DecisionOptionSchema] | None = None
     decision_required: bool = False
+    preview_available: bool = False
+    preview_protected: bool = False
+    execution_started_at: str | None = None
+    execution_finished_at: str | None = None
 
 
 class OrderStatusSchema(StrictBaseModel):
@@ -338,3 +342,7 @@ class OrderStatusSchema(StrictBaseModel):
     decision_type: str | None = None
     available_options: list[DecisionOptionSchema] | None = None
     decision_required: bool = False
+    preview_available: bool = False
+    preview_protected: bool = False
+    execution_started_at: str | None = None
+    execution_finished_at: str | None = None

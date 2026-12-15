@@ -35,6 +35,7 @@ playwright/.cache/
 
 # Generated portal data
 backend/portal_data/
+backend/logs/
 backend/screenshots/
 backend/tellcom_initial_page.png
 backend/tellcom_inspection.json

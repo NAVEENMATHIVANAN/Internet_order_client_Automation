@@ -68,6 +68,7 @@ def execute_order_automation(
     provider_acknowledgement_callback=None,
     decision_callback=None,
     event_callback=None,
+    pause_callback=None,
 ) -> dict:
     identity_data = None
     payment_data = None
@@ -159,6 +160,8 @@ def execute_order_automation(
             ),
             decision_callback=decision_callback,
             event_callback=event_callback,
+            pause_callback=pause_callback,
+            order_id=order.order_id,
         )
 
         if not isinstance(result, dict):
@@ -190,6 +193,7 @@ def execute_order_automation(
 
         elif result_status in {
             "AUTHENTICATION_FAILED",
+            "AUTHENTICATION_REQUIRED",
             "ADDON_UNAVAILABLE",
             "EQUIPMENT_UNAVAILABLE",
             "CREDIT_DECLINED",

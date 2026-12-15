@@ -11,6 +11,9 @@ from app.routes.secure_data_routes import router as secure_data_router
 from app.routes.client_automation_routes import (
     router as client_automation_router,
 )
+from app.logging_config import configure_logging
+
+configure_logging()
 
 app = FastAPI(
     title="Internet Order Automation API",
@@ -21,6 +24,7 @@ app = FastAPI(
 
 @app.on_event("startup")
 def startup_event():
+    configure_logging()
     create_database_tables()
 
 

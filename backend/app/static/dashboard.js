@@ -1,6 +1,113 @@
-const id=new URLSearchParams(location.search).get('order_id')||sessionStorage.getItem('order_id'),status=document.querySelector('#status'),order=document.querySelector('#order'),logs=document.querySelector('#logs'),activity=document.querySelector('#activity'),portal=document.querySelector('#portal-id'),decisions=document.querySelector('#decisions'),preview=document.querySelector('#preview'),previewImage=document.querySelector('#preview-image');order.textContent=id?`Order: ${id}`:'No order selected';let socket,last='';
-function add(x){if(!x||x===last)return;last=x;const l=`[${new Date().toLocaleTimeString()}] ${x}`;logs.textContent+=`${l}\n`;activity.textContent+=`${l}\n`;logs.scrollTop=logs.scrollHeight}
-function renderDecision(x){decisions.replaceChildren();if(!x.decision_required||!Array.isArray(x.available_options))return;const h=document.createElement('h3');h.textContent=x.decision_type||'Decision required';decisions.append(h);x.available_options.forEach(o=>{const b=document.createElement('button');b.textContent=o.label||o.option_id;b.onclick=async()=>{b.disabled=true;const r=await fetch(`/api/orders/${encodeURIComponent(id)}/decision`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({option_id:o.option_id,input_values:{}})});if(!r.ok)b.disabled=false;await refresh()};decisions.append(b)})}
-async function refresh(){if(!id)return;const r=await fetch(`/api/orders/${encodeURIComponent(id)}/status`),x=await r.json();status.textContent=`${x.status} / ${x.automation_status}`;if(x.portal_order_id)portal.textContent=`Confirmed portal order: ${x.portal_order_id}`;add(x.message);renderDecision(x);if(x.screenshot){previewImage.src=x.screenshot;previewImage.hidden=false;preview.textContent=''}else{previewImage.hidden=true;preview.textContent='Preview is suspended during sensitive stages.'}}
-function connect(){if(!id)return;socket=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/api/orders/${encodeURIComponent(id)}/ws`);socket.onmessage=e=>{const x=JSON.parse(e.data);add(x.message||x.event||'event');if(x.portal_order_id)portal.textContent=`Confirmed portal order: ${x.portal_order_id}`;refresh()};socket.onclose=()=>setTimeout(connect,1500)}
-document.querySelectorAll('[data-action]').forEach(b=>b.onclick=async()=>{b.disabled=true;const x=await (await fetch(`/api/orders/${encodeURIComponent(id)}/${b.dataset.action}`,{method:'POST'})).json();add(x.message||x.detail||'control sent');await refresh();b.disabled=false});refresh();connect();
+const query = new URLSearchParams(location.search);
+const id = query.get('order_id') || sessionStorage.getItem('order_id');
+const validId = typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id);
+const status = document.querySelector('#status');
+const order = document.querySelector('#order');
+const elapsed = document.querySelector('#elapsed');
+const stage = document.querySelector('#stage');
+const logs = document.querySelector('#logs');
+const activity = document.querySelector('#activity');
+const portal = document.querySelector('#portal-id');
+const decisions = document.querySelector('#decisions');
+const preview = document.querySelector('#preview');
+const previewImage = document.querySelector('#preview-image');
+const controls = [...document.querySelectorAll('[data-action]')];
+let socket;
+let reconnectTimer;
+let lastLog = '';
+let lastActivity = '';
+let createdAt;
+let finishedAt;
+let refreshBusy = false;
+let previewRequest = 0;
+let previewObjectUrl = null;
+let pollingTimer;
+const previewRefreshMs = Number(window.PREVIEW_REFRESH_MS || 750);
+
+order.textContent = validId ? `Order: ${id}` : 'No order selected';
+if (!validId) { status.textContent = 'No active execution'; preview.textContent = 'Open the dashboard from Send Order to view an execution.'; }
+
+function addLog(text) {
+  if (!text || text === lastLog) return;
+  lastLog = text;
+  logs.textContent += `[${new Date().toLocaleTimeString()}] ${text}\n`;
+  logs.scrollTop = logs.scrollHeight;
+}
+function addActivity(text) {
+  if (!text || text === lastActivity) return;
+  lastActivity = text;
+  activity.textContent += `[${new Date().toLocaleTimeString()}] ${text}\n`;
+  activity.scrollTop = activity.scrollHeight;
+}
+function clearPreview(message) {
+  previewRequest += 1;
+  if (previewObjectUrl) { URL.revokeObjectURL(previewObjectUrl); previewObjectUrl = null; }
+  previewImage.removeAttribute('src'); previewImage.hidden = true; preview.textContent = message;
+}
+async function loadPreview(url, protectedStage) {
+  if (!url || protectedStage) { clearPreview(protectedStage ? 'Preview protected during a sensitive stage.' : 'Preview unavailable until a safe browser capture exists.'); return; }
+  const requestNumber = ++previewRequest;
+  try {
+    const response = await fetch(`${url}?t=${Date.now()}`, { cache: 'no-store' });
+    const contentType = response.headers.get('content-type') || '';
+    if (requestNumber !== previewRequest) return;
+    if (!response.ok || !contentType.toLowerCase().startsWith('image/')) { clearPreview('Preview unavailable while the browser is changing stages.'); return; }
+    const objectUrl = URL.createObjectURL(await response.blob());
+    if (requestNumber !== previewRequest) { URL.revokeObjectURL(objectUrl); return; }
+    const oldUrl = previewObjectUrl;
+    previewObjectUrl = objectUrl;
+    previewImage.onload = () => { if (previewImage.naturalWidth > 0) { previewImage.hidden = false; preview.textContent = ''; } };
+    previewImage.src = objectUrl;
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+  } catch { if (requestNumber === previewRequest) clearPreview('Preview disconnected; retrying.'); }
+}
+function api(path, options) { return fetch(`/api/orders/${encodeURIComponent(id)}${path}`, options); }
+function updateControls(current) {
+  const active = ['IN_PROGRESS', 'RUNNING', 'PAUSING', 'PAUSED', 'DECISION_REQUIRED', 'ADDRESS_SELECTION_REQUIRED', 'PROVIDER_SELECTION_REQUIRED', 'PROVIDER_ACKNOWLEDGEMENT_REQUIRED'].includes(current);
+  controls.forEach((button) => { button.disabled = !validId || !active || (button.dataset.action === 'pause' && ['PAUSING', 'PAUSED'].includes(current)) || (button.dataset.action === 'resume' && current !== 'PAUSED'); });
+}
+function renderDecision(data) {
+  decisions.replaceChildren();
+  const options = data.available_options || data.address_suggestions || data.available_providers;
+  if (!Array.isArray(options) || !options.length) return;
+  const heading = document.createElement('h3'); heading.textContent = data.decision_type || (data.address_suggestions ? 'Address selection required' : data.available_providers ? 'Provider selection required' : 'Decision required'); decisions.append(heading);
+  options.forEach((raw) => {
+    const option = typeof raw === 'string' ? { option_id: raw, label: raw } : { option_id: raw.option_id || raw.suggestion_id || raw.address, label: raw.label || raw.address || raw.provider || raw.option_id };
+    const button = document.createElement('button'); button.textContent = option.label;
+    button.onclick = async () => { button.disabled = true; let path = '/decision'; let body = { option_id: option.option_id, input_values: {} }; if (data.address_suggestions) { path = '/address-selection'; body = { suggestion_id: option.option_id }; } if (data.available_providers) { path = '/provider-selection'; body = { provider: option.option_id }; } const response = await api(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (!response.ok) button.disabled = false; await refresh(); };
+    decisions.append(button);
+  });
+}
+function updateElapsed() {
+  if (!createdAt) return;
+  const seconds = Math.max(0, Math.floor(((finishedAt || Date.now()) - createdAt) / 1000));
+  elapsed.textContent = ` · ${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+async function refresh() {
+  if (!validId || refreshBusy) return;
+  refreshBusy = true;
+  try {
+    const response = await api('/status');
+    if (!response.ok) { status.textContent = 'Execution unavailable'; updateControls(''); return; }
+    const data = await response.json();
+    createdAt = data.execution_started_at ? Date.parse(data.execution_started_at) : (createdAt || (data.created_at ? Date.parse(data.created_at) : createdAt));
+    finishedAt = data.execution_finished_at ? Date.parse(data.execution_finished_at) : finishedAt;
+    status.textContent = data.automation_status === 'AUTHENTICATION_REQUIRED' ? 'Authentication required' : `${data.status} / ${data.automation_status}`;
+    stage.textContent = `Stage: ${data.stage || '—'}`;
+    if (data.portal_order_id) portal.textContent = `Confirmed portal order: ${data.portal_order_id}`;
+    addLog(data.message); if (data.error) addLog(data.error);
+    if (data.stage || data.automation_status) addActivity(`${data.stage || 'Execution'} · ${data.automation_status}`);
+    renderDecision(data); updateControls(data.automation_status);
+    await loadPreview(data.screenshot, data.preview_protected);
+    if (['ORDER_PLACED', 'COMPLETED', 'FAILED', 'CANCELLED', 'MANUAL_REVIEW_REQUIRED', 'AUTHENTICATION_FAILED'].includes(data.automation_status)) clearInterval(pollingTimer);
+  } finally { refreshBusy = false; }
+}
+function connect() {
+  if (!validId) return;
+  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/orders/${encodeURIComponent(id)}/ws`);
+  socket.onmessage = (event) => { const data = JSON.parse(event.data); if (data.event !== 'browser_preview') addLog(data.message || data.event); if (data.event !== 'browser_preview' && (data.stage || data.automation_status)) addActivity(`${data.stage || 'Execution'} · ${data.automation_status || data.event}`); if (data.portal_order_id) portal.textContent = `Confirmed portal order: ${data.portal_order_id}`; refresh(); };
+  socket.onclose = () => { clearTimeout(reconnectTimer); reconnectTimer = setTimeout(connect, 1500); };
+}
+controls.forEach((button) => { button.onclick = async () => { if (!validId) return; button.disabled = true; const response = await api(`/${button.dataset.action}`, { method: 'POST' }); const data = await response.json(); addLog(data.message || data.detail || 'Control request completed.'); await refresh(); }; });
+if (query.get('error')) addLog(query.get('error'));
+refresh(); connect(); setInterval(updateElapsed, 1000); pollingTimer = setInterval(refresh, previewRefreshMs);
