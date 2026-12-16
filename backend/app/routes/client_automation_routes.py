@@ -12,7 +12,11 @@ from app.database import get_db
 from app.models.order import Order
 from app.services.api_auth_service import verify_secure_api_token
 from app.schemas.order_schema import EncryptedIdentitySchema, EncryptedPaymentSchema
-from app.services.order_automation_service import decrypt_and_validate_payment, validate_identity
+from app.services.order_automation_service import (
+    PaymentValidationError,
+    decrypt_and_validate_payment,
+    validate_identity,
+)
 from app.services.rsa_encryption_service import decrypt_with_private_key
 
 
@@ -60,8 +64,13 @@ async def redeem_simulator_input(
             values["cvv"] = cvv
         else:
             raise ValueError
+    except PaymentValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     except (ValueError, ValidationError, TypeError, KeyError):
-        raise HTTPException(status_code=400, detail="Invalid RSA envelope or unsupported synthetic fixture.") from None
+        raise HTTPException(
+            status_code=400,
+            detail="INVALID_ENCRYPTED_PAYMENT_FORMAT: RSA envelope is invalid.",
+        ) from None
     except Exception as exc:
         logger.error(
             "Simulator redemption failed: purpose=%s, exception_type=%s",

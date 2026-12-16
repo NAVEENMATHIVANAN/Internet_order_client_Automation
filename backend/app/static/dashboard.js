@@ -18,6 +18,7 @@ const previewPanel = document.querySelector('.preview-panel');
 const fullscreenButton = document.querySelector('#fullscreen-preview');
 const copyLogsButton = document.querySelector('#copy-logs');
 const copyOrderButton = document.querySelector('#copy-order-id');
+const autoScroll = document.querySelector('#auto-scroll');
 let socket;
 let reconnectTimer;
 let lastLog = '';
@@ -38,7 +39,7 @@ function addLog(text, severity = 'INFO') {
   if (!text || key === lastLog) return;
   lastLog = key;
   logs.textContent += `[${new Date().toLocaleTimeString()}] [${severity}] ${text}\n`;
-  logs.scrollTop = logs.scrollHeight;
+  if (autoScroll.checked) logs.scrollTop = logs.scrollHeight;
 }
 
 function setZoom(value) {

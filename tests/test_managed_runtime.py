@@ -14,6 +14,7 @@ from app.services.address_session_manager import address_session_manager
 from app.routes.order_routes import get_safe_preview
 import json
 import logging
+from urllib.parse import parse_qs, urlsplit
 from app.logging_config import configure_logging
 
 
@@ -36,7 +37,141 @@ class AuthFixtureHandler(BaseHTTPRequestHandler):
         return
 
 
+class PaymentTransitionFixtureHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        parsed = urlsplit(self.path)
+        mode = parse_qs(parsed.query).get("mode", ["replace"])[0]
+        if parsed.path == "/start":
+            body = f"<!doctype html><iframe src='/allconnect-frame/checkout/payment?mode={mode}'></iframe>"
+        elif parsed.path.endswith("/payment"):
+            transitions = {
+                "same": "document.body.innerHTML=review;",
+                "delayed": "setTimeout(()=>{document.body.innerHTML=review;},700);",
+                "reject": "document.body.insertAdjacentHTML('beforeend','<div role=alert>Payment declined by simulator</div>');",
+                "none": "",
+                "replace": "parent.document.querySelector('iframe').src='/allconnect-frame/checkout/review';",
+            }
+            transition = transitions.get(mode, transitions["replace"])
+            values = "" if mode == "invalid" else "fixture"
+            body = """<!doctype html><form id='payment-fields'><div>PAYMENT INFORMATION</div>
+            <input aria-label='Card Number' required value='""" + values + """'><input aria-label='CVV Code' required value='""" + values + """'>
+            </form><input type='button' id='forward' value='Forward >'>
+            <script>const review=\"<h1>Order Review</h1><label><input type='checkbox'> Read</label><div class='box payinfo' hidden><input aria-label='Card Number' value='stale'></div>\";
+            document.getElementById('forward').onclick=()=>{""" + transition + "};</script>"
+        else:
+            body = """<!doctype html><h1>Order Review</h1><label><input type='checkbox'> Read</label>
+            <div class='box payinfo' hidden><input aria-label='Card Number' value='stale'></div>"""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *_args):
+        return
+
+
 class ManagedRuntimeTests(unittest.TestCase):
+    def test_case_2_ez_payment_forward_outside_form_and_authorization(self):
+        server = HTTPServer(("127.0.0.1", 0), PaymentTransitionFixtureHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                for mode in ("same", "delayed"):
+                    service = BrowserService()
+                    service.page = browser.new_page()
+                    service.page.goto(f"http://127.0.0.1:{server.server_port}/start?mode={mode}")
+                    detected = service._continue_payment_to_authorization(timeout=3000)
+                    self.assertRegex(detected.locator("body").inner_text(), r"Order Review")
+                    self.assertIn("Continue from payment page to Step 4 Authorization", service.steps)
+                service = BrowserService()
+                service.page = browser.new_page()
+                service.page.goto(f"http://127.0.0.1:{server.server_port}/start?mode=reject")
+                with self.assertRaises(PortalCondition) as raised:
+                    service._continue_payment_to_authorization(timeout=800)
+                self.assertEqual(raised.exception.status, "PAYMENT_DECLINED")
+                service = BrowserService()
+                service.page = browser.new_page()
+                service.page.goto(f"http://127.0.0.1:{server.server_port}/start?mode=none")
+                with self.assertRaises(PortalCondition) as raised:
+                    service._continue_payment_to_authorization(timeout=800)
+                self.assertEqual(raised.exception.status, "PAYMENT_AUTHORIZATION_TIMEOUT")
+                service = BrowserService()
+                service.page = browser.new_page()
+                service.page.goto(f"http://127.0.0.1:{server.server_port}/start?mode=invalid")
+                with self.assertRaisesRegex(RuntimeError, "PAYMENT_VALIDATION_FAILED"):
+                    service._continue_payment_to_authorization(timeout=800)
+                browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_ez_payment_continue_restores_preview_after_iframe_replacement(self):
+        server = HTTPServer(("127.0.0.1", 0), PaymentTransitionFixtureHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        preview = Path("portal_data/preview-transition-fixture.png")
+        events = []
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                page = browser.new_page()
+                page.goto(f"http://127.0.0.1:{server.server_port}/start")
+                service = BrowserService()
+                service.page = page
+                service.preview_path = preview
+                service.event_callback = lambda event: events.append(event)
+                service._sensitive_data_active = True
+                detected = service._continue_payment_to_authorization(timeout=3000)
+                self.assertRegex(detected.locator("body").inner_text(), r"Order Review")
+                self.assertFalse(service._sensitive_data_active)
+                self.assertTrue(preview.is_file())
+                self.assertTrue(any(event.get("available") for event in events))
+                browser.close()
+        finally:
+            preview.unlink(missing_ok=True)
+            server.shutdown()
+            server.server_close()
+
+    def test_ez_payment_transition_detects_replaced_checkout_frame(self):
+        server = HTTPServer(("127.0.0.1", 0), PaymentTransitionFixtureHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                page = browser.new_page()
+                page.goto(f"http://127.0.0.1:{server.server_port}/start")
+                frame = page.frames[-1]
+                frame.get_by_role("button", name="Forward").click()
+                service = BrowserService()
+                service.page = page
+                detected = service._wait_for_checkout_stage(
+                    browser_module.re.compile(r"ORDER\s+REVIEW", browser_module.re.I),
+                    timeout=3000,
+                )
+                self.assertIsNotNone(detected)
+                self.assertEqual(service._payment_transition_diagnostics(detected)["detected_destination"], "ORDER_REVIEW")
+                browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_payment_condition_requires_visible_error_text(self):
+        service = BrowserService()
+        service.page = type("Page", (), {
+            "locator": lambda *_args, **_kwargs: type("Empty", (), {
+                "count": lambda self: 0,
+            })(),
+        })()
+        self.assertIsNone(service._visible_payment_condition(service.page))
+        condition = service._condition_from_text(
+            "Temporary payment service error. Retry.",
+            stage="PAYMENT",
+        )
+        self.assertEqual(condition.status, "RETRY_THEN_CONTINUE")
+
     def test_headless_automatic_authentication_fixture(self):
         server = HTTPServer(("127.0.0.1", 0), AuthFixtureHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)

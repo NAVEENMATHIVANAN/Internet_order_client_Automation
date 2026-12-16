@@ -7,6 +7,14 @@ from app.services.browser_service import BrowserService
 from app.services.address_session_manager import AutomationCancelled
 
 
+class PaymentValidationError(ValueError):
+    """Sanitized payment validation failure safe for API/event consumers."""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(f"{code}: {message}")
+
+
 def validate_identity(ssn: str, dob: str) -> None:
     if not re.fullmatch(r"\d{3}-\d{2}-\d{4}", ssn):
         raise ValueError("Invalid identity details.")
@@ -24,8 +32,29 @@ def decrypt_and_validate_payment(encrypted_payment: dict, encrypted_cvv: str):
         "encrypted_cardholder_name", "encrypted_expiry_month",
         "encrypted_expiry_year",
     }
-    if not isinstance(encrypted_payment, dict) or set(encrypted_payment) != required:
-        raise ValueError("Invalid encrypted payment structure.")
+    if not isinstance(encrypted_payment, dict):
+        raise PaymentValidationError(
+            "INVALID_ENCRYPTED_PAYMENT_FORMAT",
+            "Encrypted payment payload must be an object.",
+        )
+    if set(encrypted_payment) != required:
+        raise PaymentValidationError(
+            "INVALID_PAYMENT_FIELD_STRUCTURE",
+            "Encrypted payment fields are incomplete or unexpected.",
+        )
+    if not isinstance(encrypted_cvv, str) or not encrypted_cvv:
+        raise PaymentValidationError(
+            "INVALID_ENCRYPTED_PAYMENT_FORMAT",
+            "Encrypted security code payload is invalid.",
+        )
+    if any(
+        not isinstance(value, str) or not value
+        for value in encrypted_payment.values()
+    ):
+        raise PaymentValidationError(
+            "INVALID_ENCRYPTED_PAYMENT_FORMAT",
+            "Encrypted payment fields must be non-empty strings.",
+        )
 
     try:
         payment_data = {
@@ -36,25 +65,52 @@ def decrypt_and_validate_payment(encrypted_payment: dict, encrypted_cvv: str):
             "expiry_year": decrypt_with_private_key(encrypted_payment["encrypted_expiry_year"]),
         }
         cvv = decrypt_with_private_key(encrypted_cvv)
+    except Exception:
+        raise PaymentValidationError(
+            "RSA_DECRYPTION_FAILED",
+            "Encrypted payment values could not be decrypted.",
+        ) from None
+
+    try:
         allowed = {"Visa", "MasterCard", "American Express", "Discover"}
         if payment_data["card_type"] not in allowed:
-            raise ValueError("Invalid card type.")
+            raise PaymentValidationError(
+                "INVALID_PAYMENT_FIELD_STRUCTURE",
+                "Card type is not supported.",
+            )
         number = re.sub(r"[\s-]", "", payment_data["card_number"])
         if not number.isdigit() or not 12 <= len(number) <= 19:
-            raise ValueError("Invalid card number.")
+            raise PaymentValidationError(
+                "INVALID_PAYMENT_FIELD_STRUCTURE",
+                "Card number format is invalid.",
+            )
         payment_data["card_number"] = number
         if not payment_data["cardholder_name"].strip():
-            raise ValueError("Invalid cardholder name.")
+            raise PaymentValidationError(
+                "INVALID_PAYMENT_FIELD_STRUCTURE",
+                "Cardholder name is required.",
+            )
         month = payment_data["expiry_month"]
-        if not month.isdigit() or not 1 <= int(month) <= 12:
-            raise ValueError("Invalid expiry month.")
-        if not re.fullmatch(r"\d{4}", payment_data["expiry_year"]):
-            raise ValueError("Invalid expiry year.")
+        if not month.isdigit() or not 1 <= int(month) <= 12 or not re.fullmatch(
+            r"\d{4}", payment_data["expiry_year"]
+        ):
+            raise PaymentValidationError(
+                "INVALID_EXPIRY_FORMAT",
+                "Payment expiry must use a valid month and four-digit year.",
+            )
         if not cvv.isdigit() or len(cvv) not in (3, 4):
-            raise ValueError("Invalid CVV.")
+            raise PaymentValidationError(
+                "INVALID_PAYMENT_FIELD_STRUCTURE",
+                "Security code format is invalid.",
+            )
         return payment_data, cvv
+    except PaymentValidationError:
+        raise
     except Exception:
-        raise ValueError("Encrypted payment details could not be validated.") from None
+        raise PaymentValidationError(
+            "INVALID_PAYMENT_FIELD_STRUCTURE",
+            "Payment fields could not be validated.",
+        ) from None
 
 
 
@@ -91,8 +147,24 @@ def execute_order_automation(
                 run_request.encrypted_payment is None
                 or not run_request.encrypted_cvv
             ):
-                raise ValueError(
-                    "Encrypted payment details and CVV are required."
+                raise PaymentValidationError(
+                    "MISSING_ENCRYPTED_PAYMENT_PAYLOAD",
+                    "Encrypted payment details and security code are required.",
+                )
+
+            qualification = order.qualification or {}
+            disclosures = order.disclosures or {}
+            if not qualification.get("ez_enroll_disclosure_acknowledged") or not qualification.get(
+                "autopay_paperless_disclosure_acknowledged"
+            ):
+                raise PaymentValidationError(
+                    "MISSING_MANDATORY_EZ_DISCLOSURES",
+                    "Required EZ enrollment disclosures are missing.",
+                )
+            if disclosures.get("credit_card_billing_same_as_service") is not True:
+                raise PaymentValidationError(
+                    "MISSING_BILLING_ADDRESS_CONFIRMATION",
+                    "Card billing-address confirmation is required.",
                 )
 
             payment_data, cvv = decrypt_and_validate_payment(

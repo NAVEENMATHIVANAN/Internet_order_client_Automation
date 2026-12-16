@@ -23,6 +23,9 @@ function updateVisibility() {
   identity.querySelectorAll('input').forEach((field) => { field.required = !isEz; });
   payment.querySelectorAll('input, select').forEach((field) => { field.required = isEz; });
   document.querySelector('#ez-disclosure input').required = isEz;
+  document.querySelector('input[name="autopay_paperless_disclosure_acknowledged"]').required = isEz;
+  document.querySelector('input[name="payment_disclosure_acknowledged"]').required = isEz;
+  document.querySelector('input[name="credit_card_billing_same_as_service"]').required = isEz;
   for (const id of ['mailing-address', 'shipping-address']) {
     const same = document.querySelector(`#${id === 'mailing-address' ? 'mailing-same' : 'shipping-same'}`).checked;
     document.querySelector(`#${id}`).hidden = same;

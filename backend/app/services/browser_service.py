@@ -163,9 +163,10 @@ class BrowserService:
         message,
         root=None,
         options=None,
+        safe_portal_message=None,
     ):
         """Return the actual visible portal text for a terminal condition."""
-        portal_message = self._read_portal_message(root=root)
+        portal_message = safe_portal_message or self._read_portal_message(root=root)
         if not portal_message and root is not None:
             portal_message = self._read_portal_message(root=self.page)
         self._last_portal_message = portal_message or self._last_portal_message
@@ -177,6 +178,175 @@ class BrowserService:
             portal_message=portal_message or self._last_portal_message,
             options=options,
         )
+
+    def _wait_for_checkout_stage(self, pattern, timeout=30000):
+        """Wait for textual stage evidence across the current/replaced frame."""
+        deadline = time.monotonic() + timeout / 1000
+        self._last_checkout_frame = None
+        while time.monotonic() < deadline:
+            for candidate in self.page.frames:
+                if 'allconnect-frame' not in candidate.url or 'checkout' not in candidate.url:
+                    continue
+                self._last_checkout_frame = candidate
+                try:
+                    if pattern.search(candidate.locator('body').inner_text(timeout=500)):
+                        return candidate
+                except Exception:
+                    continue
+            self.page.wait_for_timeout(250)
+        raise PlaywrightTimeoutError('Verified checkout destination was not detected.')
+
+    def _authorization_evidence(self, frame):
+        """Return verified Step 4 evidence, excluding hidden/stale payment DOM."""
+        if frame is None:
+            return False
+        try:
+            body = frame.locator('body').inner_text(timeout=500)
+            heading = bool(re.search(r'ORDER\s+REVIEW|AUTHORIZATION|STEP\s*4', body, re.I))
+            payment_panels = frame.locator(
+                '.box.payinfo:visible, [aria-label*="Payment Information" i]:visible'
+            ).count()
+            sensitive_controls = frame.locator(
+                'input:visible, select:visible, textarea:visible'
+            ).evaluate_all("""
+                fields => fields.filter(field => {
+                    const label = [...(field.labels || [])].map(x => x.innerText).join(' ');
+                    return /ssn|social|birth|dob|card|cvv|security|expiration|payment/i.test(
+                        [field.id, field.name, field.getAttribute('aria-label'), label].join(' ')
+                    );
+                }).length
+            """)
+            authorization_read = frame.locator(
+                'input[type="checkbox"]:visible'
+            ).evaluate_all("""
+                boxes => boxes.some(box => {
+                    const label = [...(box.labels || [])].map(x => x.innerText).join(' ');
+                    return /read|authorize|authorization|terms/i.test(label || box.parentElement?.innerText || '');
+                })
+            """)
+            return heading and payment_panels == 0 and sensitive_controls == 0 and (
+                authorization_read or bool(re.search(r'ORDER\s+REVIEW|AUTHORIZATION', body, re.I))
+            )
+        except Exception:
+            return False
+
+    def _restore_safe_preview(self, frame):
+        """Leave protected mode only after verified authorization has no sensitive controls."""
+        if not self._authorization_evidence(frame):
+            return False
+        return self._restore_preview_after_safe_document()
+
+    def _restore_preview_after_safe_document(self):
+        """Restore preview only when no accessible portal document exposes sensitive controls."""
+        for candidate in self.page.frames if self.page else []:
+            try:
+                count = candidate.locator(
+                    'input:visible, select:visible, textarea:visible'
+                ).evaluate_all("""
+                    fields => fields.filter(field => {
+                        const label = [...(field.labels || [])].map(x => x.innerText).join(' ');
+                        return /ssn|social|birth|dob|card|cvv|security|expiration|payment/i.test(
+                            [field.id, field.name, field.getAttribute('aria-label'), label].join(' ')
+                        );
+                    }).length
+                """)
+                if count:
+                    return False
+            except Exception:
+                return False
+        self._sensitive_data_active = False
+        self._update_live_preview()
+        return True
+
+    def _continue_payment_to_authorization(self, timeout=30000):
+        """Use the portal's payment Forward control and verify Step 4."""
+        frame = self._checkout_frame()
+
+        # The portal owns this shared navigation control outside the payment
+        # form.  Keep the original EZ selector and last-control semantics;
+        # form ownership is not a valid discriminator for this portal.
+        forward = frame.locator(
+            'input[type="button"][value*="Forward"]:visible'
+        ).last
+        forward.wait_for(state='visible', timeout=20000)
+        if not forward.is_enabled():
+            raise RuntimeError('Payment Forward button is disabled.')
+
+        diagnostics = self._payment_transition_diagnostics(frame)
+        if not diagnostics['continue_visible'] or not diagnostics['continue_enabled']:
+            raise RuntimeError('PAYMENT_CONTINUE_UNAVAILABLE: payment Continue is not actionable.')
+        if diagnostics['invalid_required_fields']:
+            raise RuntimeError('PAYMENT_VALIDATION_FAILED: required payment fields are invalid.')
+
+        self._step('Continue from payment page to Step 4 Authorization')
+        self._human_click(forward)
+        try:
+            deadline = time.monotonic() + timeout / 1000
+            current = None
+            while time.monotonic() < deadline:
+                for candidate in self.page.frames:
+                    if 'allconnect-frame' not in candidate.url or 'checkout' not in candidate.url:
+                        continue
+                    current = candidate
+                    if self._authorization_evidence(candidate):
+                        if not self._restore_safe_preview(candidate):
+                            break
+                        return candidate
+                self.page.wait_for_timeout(250)
+            raise PlaywrightTimeoutError('Verified Step 4 authorization evidence was not detected.')
+        except PlaywrightTimeoutError:
+            frame = current or getattr(self, '_last_checkout_frame', None)
+            diagnostics = self._payment_transition_diagnostics(frame)
+            diagnostics['detected_destination'] = 'PAYMENT' if frame else 'UNKNOWN'
+            self._step(json.dumps({
+                'payment_transition': 'DESTINATION_NOT_CONFIRMED',
+                **diagnostics,
+            }, separators=(',', ':')))
+            payment_condition = self._visible_payment_condition(frame)
+            if payment_condition:
+                raise payment_condition
+            raise self._portal_condition(
+                status='PAYMENT_AUTHORIZATION_TIMEOUT',
+                scenario='PAYMENT_AUTHORIZATION_TIMEOUT',
+                stage='PAYMENT',
+                message='Payment authorization was not verified after Continue.',
+                root=frame,
+                safe_portal_message='PAYMENT_AUTHORIZATION_TIMEOUT',
+            )
+
+    def _payment_transition_diagnostics(self, frame):
+        diagnostics = {
+            'frame_path': urlsplit(frame.url).path if frame else None,
+            'top_level_path': urlsplit(self.page.url).path if self.page else None,
+            'continue_visible': False,
+            'continue_enabled': False,
+            'invalid_required_fields': None,
+            'detected_destination': 'UNKNOWN',
+        }
+        if frame is None:
+            return diagnostics
+        try:
+            forward = frame.locator('input[type="button"][value*="Forward"]:visible').last
+            diagnostics['continue_visible'] = forward.count() == 1 and forward.is_visible()
+            diagnostics['continue_enabled'] = diagnostics['continue_visible'] and forward.is_enabled()
+            diagnostics['invalid_required_fields'] = frame.locator(
+                'input:visible[required], select:visible[required], textarea:visible[required]'
+            ).evaluate_all('fields => fields.filter(field => !field.checkValidity()).length')
+            body = frame.locator('body').inner_text(timeout=500)
+            if re.search(r'ORDER\s+REVIEW', body, re.I):
+                diagnostics['detected_destination'] = 'ORDER_REVIEW'
+            elif re.search(r'PAYMENT\s+INFORMATION', body, re.I):
+                diagnostics['detected_destination'] = 'PAYMENT'
+        except Exception:
+            pass
+        return diagnostics
+
+    def _visible_payment_condition(self, frame):
+        """Classify only a visible portal error, never ordinary page copy."""
+        message = self._read_portal_message(root=frame) if frame else None
+        if not message:
+            return None
+        return self._condition_from_text(message, stage='PAYMENT', root=frame)
 
     def _decision_options_from_radios(self, frame, group_name):
         radios = frame.locator(
@@ -210,6 +380,7 @@ class BrowserService:
                         stage=stage,
                         message='The portal reported a payment condition.',
                         root=root,
+                        safe_portal_message=status,
                     )
         rules = (
             ('deposit', 'DEPOSIT_REQUIRED'),
@@ -234,6 +405,7 @@ class BrowserService:
                     stage=stage,
                     message='The portal reported a payment or qualification condition.',
                     root=root,
+                    safe_portal_message=status,
                 )
         return None
 
@@ -4994,8 +5166,7 @@ class BrowserService:
             self._step(
                 'Credit Check APPROVED - Processing SUCCESS - LineItem SUCCESS'
             )
-            self._sensitive_data_active = False
-            self._update_live_preview()
+            self._restore_preview_after_safe_document()
 
 
         # 2. Select installation.
@@ -5418,6 +5589,10 @@ class BrowserService:
 
             self._step("Case 1: Read checkbox acknowledged")
 
+            # Credit-check identity fields are no longer exposed after the
+            # verified authorization destination is reached.
+            self._restore_preview_after_safe_document()
+
             # below three lines are for debugging purposes only, to capture the pricing snapshot at checkout. Uncomment if needed.
             # pricing_snapshot = self._capture_checkout_pricing(frame)
             # print('\n[CHECKOUT PRICING SNAPSHOT]')
@@ -5479,6 +5654,12 @@ class BrowserService:
 
             self._step('Clicking Confirm Installation')
             self._human_click(confirm)
+
+            # Confirm Installation replaces the checkout document in the
+            # live EZ flow.  Reacquire the active same-origin frame before
+            # inspecting payment or review controls; the old frame can be
+            # detached even though the top-level page is unchanged.
+            frame = self._checkout_frame()
 
             self._step('Case 2 installation confirmed')
 
@@ -5672,7 +5853,7 @@ class BrowserService:
                 )
 
             self._step('Step 4 authorization Read checkbox verified')
-            
+
             # below three lines are for debugging purposes only, to capture the pricing snapshot at checkout. Uncomment if needed.
             # pricing_snapshot = self._capture_checkout_pricing(frame)
             # print('\n[CHECKOUT PRICING SNAPSHOT]')
@@ -6046,41 +6227,7 @@ class BrowserService:
         # 8. CONTINUE TO STEP 4 AUTHORIZATION
         # -------------------------------------------------
 
-        forward = frame.locator(
-            'input[type="button"][value*="Forward"]:visible'
-        ).last
-
-        forward.wait_for(
-            state='visible',
-            timeout=20000
-        )
-
-        if not forward.is_enabled():
-            raise RuntimeError(
-                'Payment Forward button is disabled.'
-            )
-
-        self._step('Continue from payment page to Step 4 Authorization')
-        self._human_click(forward)
-
-        # Wait for Step 4 Order Review.
-        try:
-            frame.get_by_text(
-                'ORDER REVIEW',
-                exact=True
-            ).wait_for(
-                state='visible',
-                timeout=30000
-            )
-        except PlaywrightTimeoutError:
-            payment_condition = self._condition_from_text(
-                frame.locator('body').inner_text(),
-                stage='PAYMENT',
-                root=frame,
-            )
-            if payment_condition:
-                raise payment_condition
-            raise
+        frame = self._continue_payment_to_authorization()
 
         self._step('Step 4 Authorization page loaded')
 
@@ -6111,6 +6258,17 @@ class BrowserService:
             )
 
         self._step('Step 4 authorization Read checkbox verified')
+
+        # EZ orders require the same explicit final-price approval as
+        # Non-EZ orders before the first Submit Order click.
+        if decision_callback is None:
+            raise RuntimeError(
+                'Final order price approval is required before submission.'
+            )
+        self._review_final_order_price(
+            frame,
+            decision_callback
+        )
 
         # -------------------------------------------------
         # 10. SUBMIT ORDER
@@ -6162,8 +6320,7 @@ class BrowserService:
 
         # Payment fields are no longer present after the verified summary
         # navigation, so safe previews may resume for the final stages.
-        self._sensitive_data_active = False
-        self._update_live_preview()
+        self._restore_preview_after_safe_document()
 
         self._step(
             f"Case 2 Order Summary page loaded: {self.page.url}"

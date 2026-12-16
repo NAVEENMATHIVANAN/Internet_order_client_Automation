@@ -65,6 +65,11 @@ const consoleErrors = [];
 page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()); });
 page.on('request', (request) => { if (request.url().includes('/api/orders/null') || request.url().includes('/api/orders/undefined')) unexpected.push(request.url()); });
 await page.goto(`http://127.0.0.1:${address.port}/static/index.html`);
+await page.locator('[name="ez_enroll"]').selectOption('true');
+for (const name of ['ez_enroll_disclosure_acknowledged', 'autopay_paperless_disclosure_acknowledged', 'payment_disclosure_acknowledged', 'credit_card_billing_same_as_service']) {
+  assert.equal(await page.locator(`[name="${name}"]`).evaluate((element) => element.required), true, `EZ requires ${name}`);
+}
+await page.locator('[name="ez_enroll"]').selectOption('false');
 const fill = async (name, text) => page.locator(`[name="${name}"]`).fill(text);
 await fill('first_name', 'Synthetic'); await fill('last_name', 'Tester'); await fill('phone', '2125550100'); await fill('email', 'synthetic@example.com');
 await fill('address_line_1', '1 Main Street'); await fill('city', 'New York'); await fill('state', 'NY'); await fill('zip_code', '10001');
@@ -96,6 +101,15 @@ for (const viewport of [[1920, 1080], [1440, 900], [1366, 768], [390, 844]]) {
   await page.goto(`http://127.0.0.1:${address.port}/static/dashboard.html?order_id=${orderId}`);
   await page.waitForTimeout(120);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `horizontal overflow at ${viewport.join('x')}`);
+  const panelScroll = await page.evaluate(() => {
+    const shell = getComputedStyle(document.querySelector('.dashboard-shell'));
+    const logs = getComputedStyle(document.querySelector('#logs'));
+    const activity = getComputedStyle(document.querySelector('#activity'));
+    return { shellOverflow: shell.overflowY, logsOverflow: logs.overflowY, activityOverflow: activity.overflowY };
+  });
+  assert.equal(panelScroll.logsOverflow, 'auto', `session log should scroll within its panel at ${viewport.join('x')}`);
+  assert.equal(panelScroll.activityOverflow, 'auto', `activity should scroll within its panel at ${viewport.join('x')}`);
+  if (viewport[0] > 1000) assert.equal(panelScroll.shellOverflow, 'visible', 'desktop dashboard should retain normal page scrolling');
   await page.waitForFunction(() => document.querySelector('#preview-image').naturalWidth > 0);
   await page.locator('[data-zoom="1.5"]').click();
   await page.locator('[data-zoom="fit"]').click();
